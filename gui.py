@@ -8,6 +8,7 @@ with 720p/1080p quality selection and episode-range support.
 import importlib
 import os
 import re
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -46,11 +47,32 @@ FONT    = ("Segoe UI", 10)
 FONT_B  = ("Segoe UI", 10, "bold")
 MONO    = ("Consolas", 9)
 
-ANIMETOON_HOST = "store.animetoonhindi.com"
+ANIMETOON_HOSTS = {"store.animetoonhindi.com", "rareanimes.app"}
+YOUTUBE_HOSTS   = {"youtube.com", "youtu.be", "www.youtube.com", "music.youtube.com"}
+
+# Resolution → yt-dlp format string
+YT_FORMATS = {
+    "Best (auto)":   "bestvideo+bestaudio/best",
+    "4K  (2160p)":   "bestvideo[height<=2160]+bestaudio/best[height<=2160]",
+    "1440p":         "bestvideo[height<=1440]+bestaudio/best[height<=1440]",
+    "1080p":         "bestvideo[height<=1080]+bestaudio/best[height<=1080]",
+    "720p":          "bestvideo[height<=720]+bestaudio/best[height<=720]",
+    "480p":          "bestvideo[height<=480]+bestaudio/best[height<=480]",
+    "360p":          "bestvideo[height<=360]+bestaudio/best[height<=360]",
+    "Audio only":    "bestaudio/best",
+}
 
 
 def is_animetoon(url: str) -> bool:
-    return ANIMETOON_HOST in url.lower()
+    return any(h in url.lower() for h in ANIMETOON_HOSTS)
+
+
+def is_youtube(url: str) -> bool:
+    try:
+        from urllib.parse import urlparse
+        return urlparse(url).netloc.lower().lstrip("www.") in YOUTUBE_HOSTS
+    except Exception:
+        return False
 
 
 # ── GUI ───────────────────────────────────────────────────────────────────────
@@ -62,11 +84,12 @@ class ScraperGUI:
         self.root.resizable(True, True)
         self.root.minsize(700, 580)
 
-        self._running = False
+        self._running  = False
         self._thread: threading.Thread | None = None
+        self._yt_proc:  subprocess.Popen | None = None
 
         self._build_ui()
-        self._center_window(760, 640)
+        self._center_window(800, 680)
 
     # ── Build layout ──────────────────────────────────────────────────────────
     def _build_ui(self):
@@ -139,6 +162,42 @@ class ScraperGUI:
                     bg=BG, fg=FG, selectcolor=ACCENT,
                     activebackground=BG, activeforeground=FG,
                     font=FONT, cursor="hand2").pack(side=LEFT)
+
+        # ── YouTube panel (shown only for youtube.com / youtu.be) ─────────────
+        self.yt_frame = Frame(r, bg=BG)
+
+        Label(self.yt_frame, text="Resolution", bg=BG, fg=FG_DIM,
+              font=FONT, width=11, anchor=W).pack(side=LEFT)
+        self.yt_res_var = StringVar(value="720p")
+        res_cb = ttk.Combobox(
+            self.yt_frame, textvariable=self.yt_res_var,
+            values=list(YT_FORMATS.keys()),
+            state="readonly", width=16, font=FONT,
+        )
+        res_cb.pack(side=LEFT, padx=(0, 22))
+
+        self.yt_audio_var = BooleanVar(value=False)
+        Checkbutton(self.yt_frame, text="Audio only (MP3)",
+                    variable=self.yt_audio_var,
+                    bg=BG, fg=FG, selectcolor=ACCENT,
+                    activebackground=BG, activeforeground=FG,
+                    font=FONT, cursor="hand2",
+                    command=self._yt_audio_toggle).pack(side=LEFT, padx=(0, 20))
+
+        self.yt_playlist_var = BooleanVar(value=True)
+        Checkbutton(self.yt_frame, text="Treat as playlist",
+                    variable=self.yt_playlist_var,
+                    bg=BG, fg=FG, selectcolor=ACCENT,
+                    activebackground=BG, activeforeground=FG,
+                    font=FONT, cursor="hand2").pack(side=LEFT)
+
+        # Style combobox to match dark theme
+        style2 = ttk.Style()
+        style2.theme_use("default")
+        style2.configure("TCombobox",
+                         fieldbackground=SURFACE, background=SURFACE,
+                         foreground=FG, selectbackground=ACCENT,
+                         selectforeground="white", arrowcolor=FG)
 
         # shared dry-run + delay row (used by animetoon panel)
         self.at_opts = Frame(r, bg=BG)
@@ -260,12 +319,31 @@ class ScraperGUI:
         if not _DEPS_OK:
             self._log("⚠  Dependencies missing – run: pip install -r requirements.txt\n", "err")
 
+    # ── YouTube helpers ────────────────────────────────────────────────────────
+    def _yt_audio_toggle(self):
+        """When Audio only is ticked, force resolution selector to Audio only."""
+        if self.yt_audio_var.get():
+            self.yt_res_var.set("Audio only")
+        else:
+            if self.yt_res_var.get() == "Audio only":
+                self.yt_res_var.set("720p")
+
     # ── URL auto-detect ───────────────────────────────────────────────────────
     def _on_url_change(self, *_):
         url = self.url_var.get()
-        if is_animetoon(url):
+        if is_youtube(url):
+            self.mode_var.set("▶  YouTube mode  ·  yt-dlp downloader")
+            self.mode_label.configure(fg=RED)
+            self.at_frame.pack_forget()
+            self.at_opts.pack_forget()
+            self.gen_frame.pack_forget()
+            self.yt_frame.pack(fill=X, padx=12, pady=(0, 4))
+            # auto-tick playlist checkbox if URL looks like a playlist
+            self.yt_playlist_var.set("list=" in url or "/playlist" in url)
+        elif is_animetoon(url):
             self.mode_var.set("🎌  AnimetoonHindi mode  ·  720p HD preferred, 1080p FHD fallback")
             self.mode_label.configure(fg=YELLOW)
+            self.yt_frame.pack_forget()
             self.gen_frame.pack_forget()
             self.at_frame.pack(fill=X, padx=12, pady=(0, 4))
             self.at_opts.pack(fill=X, padx=12, pady=(0, 4))
@@ -274,6 +352,7 @@ class ScraperGUI:
             self.mode_label.configure(fg=FG_DIM)
             self.at_frame.pack_forget()
             self.at_opts.pack_forget()
+            self.yt_frame.pack_forget()
             self.gen_frame.pack(fill=X, padx=12, pady=(0, 4))
 
     # ── Helpers ───────────────────────────────────────────────────────────────
@@ -310,18 +389,43 @@ class ScraperGUI:
         gui = self
 
         class _W:
-            def write(self, msg):
-                if not msg.strip():
-                    return
-                tag = default_tag
-                lo  = msg.lower()
-                if not tag:
-                    if "[ok]"      in lo: tag = "ok"
-                    elif "[ep "    in lo: tag = "ep"
-                    elif "[fail]"  in lo or "[error]" in lo: tag = "err"
-                    elif "→ selected" in lo or "available" in lo: tag = "info"
-                gui.root.after(0, gui._log, msg, tag)
-            def flush(self): pass
+            def __init__(self):
+                self._buf = ""
+
+            @staticmethod
+            def _tag_for(lo: str) -> str:
+                if "[ok]"     in lo or "✅" in lo:                          return "ok"
+                if "[ep "     in lo or "][w" in lo:                         return "ep"
+                if "[fail]"   in lo or "[error]" in lo or "[err " in lo:   return "err"
+                if "[retry"   in lo or "[warn]"  in lo:                     return "err"
+                if "[skip]"   in lo or "[dry run]" in lo:                   return "dim"
+                if "[title]"  in lo:                                        return "ep"
+                if "→ ["      in lo or "downloading" in lo:                 return "info"
+                if "[pick]"   in lo or "→ selected" in lo or "available" in lo: return "info"
+                if "[mq]"     in lo or "[liptron]" in lo or "[swift]" in lo: return "dim"
+                if "[quality" in lo or "[btn]" in lo:                       return "dim"
+                if "====" in lo or "────" in lo:                            return "dim"
+                if "[download]" in lo:                                      return "info"
+                if "[youtube]" in lo or "[info]" in lo:                    return "dim"
+                if "warning:" in lo:                                        return "err"
+                if "error:" in lo:                                          return "err"
+                return ""
+
+            def write(self, msg: str):
+                self._buf += msg
+                while "\n" in self._buf:
+                    line, self._buf = self._buf.split("\n", 1)
+                    if not line:
+                        gui.root.after(0, gui._log, "\n", "dim")
+                        continue
+                    tag = default_tag or _W._tag_for(line.lower())
+                    gui.root.after(0, gui._log, line + "\n", tag)
+
+            def flush(self):
+                if self._buf.strip():
+                    tag = default_tag or _W._tag_for(self._buf.lower())
+                    gui.root.after(0, gui._log, self._buf + "\n", tag)
+                self._buf = ""
 
         return _W()
 
@@ -349,7 +453,11 @@ class ScraperGUI:
         self._log(f"\n{'─'*65}\n", "dim")
         self._log(f"  URL    : {url}\n", "info")
         self._log(f"  Output : {self.out_var.get()}\n", "info")
-        if is_animetoon(url):
+        if is_youtube(url):
+            res = self.yt_res_var.get()
+            self._log(f"  Mode   : YouTube  ({res})\n", "info")
+            self._log(f"  Playlist: {'yes' if self.yt_playlist_var.get() else 'no — single video'}\n", "info")
+        elif is_animetoon(url):
             self._log(f"  Mode   : AnimetoonHindi  (720p HD → 1080p FHD)\n", "info")
             self._log(f"  Eps    : {self.eps_var.get()}\n", "info")
             self._log(f"  Workers: {self.workers_var.get()}\n", "info")
@@ -360,7 +468,9 @@ class ScraperGUI:
 
     def _worker(self, url: str):
         try:
-            if is_animetoon(url):
+            if is_youtube(url):
+                self._run_youtube(url)
+            elif is_animetoon(url):
                 self._run_animetoon(url)
             else:
                 self._run_general(url)
@@ -375,6 +485,131 @@ class ScraperGUI:
             sys.stdout = self._old_out
             sys.stderr = self._old_err
             self.root.after(0, self._finish)
+
+    def _run_youtube(self, url: str):
+        """Download a YouTube video or playlist via yt-dlp subprocess."""
+        res_label = self.yt_res_var.get()
+        is_audio  = self.yt_audio_var.get() or res_label == "Audio only"
+        fmt       = YT_FORMATS.get(res_label, YT_FORMATS["720p"])
+        out_dir   = Path(self.out_var.get()) / "youtube"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        archive   = str(out_dir / "yt-archive.txt")
+
+        # yt-dlp lives inside our venv
+        python = str(Path(sys.executable))
+        # If gui.py is launched via pythonw the venv python is alongside
+        venv_py = Path(_here / ".venv" / "Scripts" / "python.exe")
+        if venv_py.exists():
+            python = str(venv_py)
+
+        # Filename template: numbered for playlists, plain for single videos
+        is_playlist = self.yt_playlist_var.get()
+        tmpl = (
+            str(out_dir / "%(playlist_index)03d - %(title)s.%(ext)s")
+            if is_playlist else
+            str(out_dir / "%(title)s.%(ext)s")
+        )
+
+        cmd = [python, "-m", "yt_dlp", "--no-mtime"]
+        cmd += ["--js-runtimes", "node"]
+        cmd += ["--download-archive", archive]
+        cmd += ["-o", tmpl]
+
+        if is_playlist:
+            cmd.append("--yes-playlist")
+        else:
+            cmd.append("--no-playlist")
+
+        if is_audio:
+            cmd += ["-f", "bestaudio/best",
+                    "--extract-audio", "--audio-format", "mp3",
+                    "--audio-quality", "0"]
+        else:
+            cmd += ["-f", fmt, "--merge-output-format", "mp4"]
+
+        cmd.append(url)
+
+        self.root.after(0, self._log,
+            f"  Command: yt-dlp -f \"{fmt}\" ...\n", "dim")
+
+        # ── Run subprocess, stream output line-by-line ────────────────────────
+        _pct_re     = re.compile(r'\[(download)\]\s+([\d.]+)%')
+        _item_re    = re.compile(r'Downloading item (\d+) of (\d+)')
+        _dest_re    = re.compile(r'\[download\] Destination: (.+)')
+        _already_re = re.compile(r'\[download\] (.+) has already been downloaded')
+
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+            )
+            self._yt_proc = proc
+
+            total_items = 0
+            for raw_line in proc.stdout:
+                line = raw_line.rstrip()
+                if not line:
+                    continue
+
+                # ── progress bar update ───────────────────────────────────────
+                m_item = _item_re.search(line)
+                if m_item:
+                    cur, total_items = int(m_item.group(1)), int(m_item.group(2))
+                    def _upd_item(c=cur, t=total_items):
+                        self.progress["maximum"] = t
+                        self.progress["value"]   = max(0, c - 1)
+                        self._set_status(f"Video {c} / {t}")
+                    self.root.after(0, _upd_item)
+
+                m_pct = _pct_re.search(line)
+                if m_pct and total_items <= 1:
+                    pct = float(m_pct.group(2))
+                    def _upd_pct(p=pct):
+                        self.progress["maximum"] = 100
+                        self.progress["value"]   = p
+                        self._set_status(f"Downloading … {p:.1f}%")
+                    self.root.after(0, _upd_pct)
+
+                # ── colour-tag the line and push to log ───────────────────────
+                lo = line.lower()
+                if "error" in lo:
+                    tag = "err"
+                elif "warning" in lo:
+                    tag = "err"
+                elif "[download]" in lo and "%" in lo:
+                    tag = "info"
+                elif _dest_re.search(line) or _already_re.search(line):
+                    tag = "ok"
+                elif "[info]" in lo:
+                    tag = "dim"
+                elif "[youtube]" in lo or "[youtube:tab]" in lo:
+                    tag = "dim"
+                else:
+                    tag = ""
+
+                self.root.after(0, self._log, line + "\n", tag)
+
+            proc.wait()
+            self._yt_proc = None
+
+            if proc.returncode not in (0, None):
+                self.root.after(0, self._log,
+                    f"\n  yt-dlp exited with code {proc.returncode}\n", "err")
+
+            # Fill bar to 100% when done
+            def _done():
+                self.progress["maximum"] = 100
+                self.progress["value"]   = 100
+            self.root.after(0, _done)
+
+        except FileNotFoundError:
+            self.root.after(0, self._log,
+                "\n  [ERR] yt-dlp not found. Run: pip install yt-dlp\n", "err")
 
     def _run_animetoon(self, url: str):
         importlib.reload(_atsc)
@@ -428,7 +663,11 @@ class ScraperGUI:
         self.stop_btn.configure(state=DISABLED)
 
     def _stop(self):
-        self._log("\n⏹  Stop requested – finishing current download…\n", "err")
+        self._log("\n⏹  Stop requested…\n", "err")
+        # Kill yt-dlp subprocess if running
+        if self._yt_proc and self._yt_proc.poll() is None:
+            self._yt_proc.terminate()
+            self._yt_proc = None
         _sc._STOP_FLAG   = True
         _atsc._STOP_FLAG = True
         self._finish()
