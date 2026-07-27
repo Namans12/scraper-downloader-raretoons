@@ -71,3 +71,11 @@ Edit **`config.py`** to:
 - Files that already exist in the output folder are skipped automatically.
 - Failed downloads are retried up to 3 times.
 - If a site uses Google Drive / Mega links use `--ytdlp` flag or download those manually.
+
+## Related Repositories
+
+| Repo | Relationship |
+|---|---|
+| [`torrent-extractor`](https://github.com/Namans12/torrent-extractor) | Chrome extension that collects magnet and torrent links while browsing |
+| [`videolyzer-dashboard`](https://github.com/Namans12/videolyzer-dashboard) | Video analysis with a `libtorrent` streaming server |
+| [`4K-Videolyzer`](https://github.com/Namans12/4K-Videolyzer) | Compares two encodes of the same title to decide which is better quality |
