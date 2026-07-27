@@ -72,6 +72,15 @@ Edit **`config.py`** to:
 - Failed downloads are retried up to 3 times.
 - If a site uses Google Drive / Mega links use `--ytdlp` flag or download those manually.
 
+## Branches
+
+| Branch | Date | Ahead | Contents |
+|---|---|---|---|
+| `master` *(default)* | 2026-03-03 | — | Current |
+| `New` | 2026-03-03 | +1 | GUI rework — a single commit touching only `gui.py`, +259/−20 |
+
+`New` roughly doubles the GUI code. Same day as `master`'s tip; never merged.
+
 ## Related Repositories
 
 | Repo | Relationship |
